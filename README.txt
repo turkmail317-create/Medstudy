@@ -1,4 +1,4 @@
-MEDSTUDY HUB v2 — offline HTML study library for iPad
+MEDSTUDY HUB v3 — offline HTML study library for iPad
 
 WHAT IT DOES
 - Imports .html/.htm files from the Files app and keeps them on this iPad (works offline).
@@ -8,6 +8,13 @@ WHAT IT DOES
 - Folders: create, rename and delete them; move files with the ⋯ button on a card.
   Imports go into whichever folder you have open.
 - Re-importing a file with the same name updates it and keeps its progress.
+- Select several files: tap Select (or long-press a card), tap the files, then use the bar
+  at the bottom to Move, Colour, Read +1, Bookmark or Delete them.
+- Sorting: A → Z / Z → A (numbers in order, so Lecture 2 comes before Lecture 10),
+  Number 1 → 99 / 99 → 1 (by the first number in the title), Least / Most read first.
+- Times read: tap "✓ Mark as read" while reading, or use + / − in ⋯ on a card.
+- Colour tags: one colour per file (⋯ on a card, or Select > Colour). Tap EDIT NAMES in the
+  sidebar to give colours meanings (e.g. Red = High-yield). Tap a colour in the sidebar to filter.
 - Search, bookmarks, recently opened, dark mode, backup and restore.
 
 SET UP (all on the iPad, about 10 minutes, once)
@@ -30,8 +37,9 @@ IMPORTANT
 - The repo is public, but it only contains this app's code. Your study files never leave the iPad.
 
 UPDATING THE APP LATER
-Upload the new files to the same repo (same names replace the old ones) and commit.
-Open the app online; the update applies the next time you open it.
+In the repo, open the folder that contains index.html. Tap Add file > Upload files, select all
+the new files and commit. Same names replace the old ones; your library is not affected.
+Open the app online. From v3 onwards the update switches on within a few seconds of opening.
 
 LIMITS
 - Single self-contained .html files only (no separate image/CSS/JS files).

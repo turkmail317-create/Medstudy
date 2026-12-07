@@ -1,11 +1,11 @@
 /* MedStudy Hub service worker: makes the app open offline.
    Shows the saved copy instantly, then quietly checks for a newer version when online. */
-const CACHE = 'medstudy-hub-v2';
+const CACHE = 'medstudy-hub-v3';
 const CORE = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icon.svg', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE.map(u => new Request(u, { cache: 'reload' })))));
 });
 
 self.addEventListener('activate', e => e.waitUntil(

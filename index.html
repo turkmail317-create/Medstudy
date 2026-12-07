@@ -23,6 +23,9 @@
     <button class="nav-item" data-view="bookmarks"><span>☆</span> Bookmarks</button>
     <div class="side-label">YOUR FOLDERS</div>
     <div id="categoryNav" class="category-nav"></div>
+    <div class="side-label with-btn">COLOUR TAGS <button id="editColorsBtn">EDIT NAMES</button></div>
+    <div id="colorNav" class="category-nav"></div>
+    <p class="color-hint" id="colorHint">Tag files with ⋯ on a card, or select several.</p>
     <div class="sidebar-bottom">
       <div class="offline-indicator"><i></i><span>Library stored on this device</span></div>
       <button class="nav-item" id="backupBtn"><span>⇧</span> Backup library</button>
@@ -52,8 +55,9 @@
       </div>
       <div class="toolbar">
         <label class="search"><span>⌕</span><input id="searchInput" type="search" placeholder="Search titles and folders…"></label>
-        <select id="sortSelect" aria-label="Sort files"><option value="recent">Recently opened</option><option value="newest">Recently added</option><option value="az">Title A–Z</option></select>
+        <select id="sortSelect" aria-label="Sort files"><option value="recent">Recently opened</option><option value="newest">Recently added</option><option value="az">A → Z</option><option value="za">Z → A</option><option value="num">Number 1 → 99</option><option value="numdesc">Number 99 → 1</option><option value="leastread">Least read first</option><option value="mostread">Most read first</option></select>
         <button class="outline-btn" id="newCategoryBtn">＋ Folder</button>
+        <button class="outline-btn" id="selectBtn">☑ Select</button>
       </div>
       <div class="section-heading"><div><h2 id="listHeading">All materials</h2><p id="resultCount">0 items</p></div><div class="folder-actions" id="folderActions"><button class="outline-btn" id="renameFolderBtn">Rename folder</button><button class="outline-btn danger" id="deleteFolderBtn">Delete folder</button></div></div>
       <div id="libraryGrid" class="library-grid"></div>
@@ -82,13 +86,50 @@
     <p id="fileName" class="file-name"></p>
     <label class="field-label">TITLE<input id="fileTitle" maxlength="120"></label>
     <label class="field-label">FOLDER<select id="fileFolder"></select></label>
+    <div class="field-label">COLOUR TAG · <span id="fileColorName">No colour</span></div><div class="swatches" id="fileSwatches"></div>
+    <div class="field-label">TIMES READ</div><div class="stepper"><button type="button" id="readMinus">−</button><strong id="readCount">0</strong><button type="button" id="readPlus">+</button><small id="readLast"></small></div>
     <div class="danger-row"><button class="outline-btn" id="fileReset">Reset progress</button><button class="outline-btn danger" id="fileDelete">Delete file</button></div>
     <div class="modal-actions"><button class="outline-btn" id="fileCancel">Cancel</button><button class="primary-btn" id="fileSave">Save</button></div>
   </div>
 </div>
 <div class="viewer" id="viewer">
-  <div class="viewer-bar"><button class="outline-btn" id="backBtn">← Library</button><div class="viewer-title" id="viewerTitle">Study file</div><button class="icon-btn" id="viewerBookmark" title="Bookmark">☆</button><button class="icon-btn" id="viewerClose" title="Close">×</button></div>
+  <div class="viewer-bar"><button class="outline-btn" id="backBtn">← Library</button><div class="viewer-title" id="viewerTitle">Study file</div><button class="outline-btn read-btn" id="viewerRead">✓ Mark as read</button><button class="icon-btn" id="viewerBookmark" title="Bookmark">☆</button><button class="icon-btn" id="viewerClose" title="Close">×</button></div>
   <iframe id="documentFrame" title="Study material" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"></iframe>
+</div>
+<div class="modal-backdrop" id="moveBackdrop">
+  <div class="modal">
+    <button class="modal-close" id="moveClose">×</button>
+    <div class="eyebrow">ORGANIZE</div><h2 id="moveTitle">Move files</h2>
+    <label class="field-label">MOVE TO FOLDER<select id="moveFolder"></select></label>
+    <label class="field-label" id="moveNewWrap" style="display:none">NEW FOLDER NAME<input id="moveNewName" maxlength="40" placeholder="e.g. Nephrology"></label>
+    <div class="modal-actions"><button class="outline-btn" id="moveCancel">Cancel</button><button class="primary-btn" id="moveSave">Move</button></div>
+  </div>
+</div>
+<div class="modal-backdrop" id="colorBackdrop">
+  <div class="modal">
+    <button class="modal-close" id="colorClose">×</button>
+    <div class="eyebrow">COLOUR TAG</div><h2 id="colorTitle">Choose a colour</h2>
+    <div class="swatch-grid" id="colorChoices"></div>
+  </div>
+</div>
+<div class="modal-backdrop" id="namesBackdrop">
+  <div class="modal">
+    <button class="modal-close" id="namesClose">×</button>
+    <div class="eyebrow">COLOUR TAGS</div><h2>Name your colours</h2>
+    <p>Give each colour a meaning, e.g. Red = High-yield, Green = Done. Leave blank to keep the colour name.</p>
+    <div id="nameRows"></div>
+    <div class="modal-actions"><button class="outline-btn" id="namesCancel">Cancel</button><button class="primary-btn" id="namesSave">Save</button></div>
+  </div>
+</div>
+<div class="bulk-bar" id="bulkBar">
+  <span id="selCount">0 selected</span>
+  <button id="selAllBtn">Select all</button>
+  <button id="bulkMove">▭ Move</button>
+  <button id="bulkColor">● Colour</button>
+  <button id="bulkRead">✓ Read +1</button>
+  <button id="bulkBookmark">☆ Bookmark</button>
+  <button id="bulkDelete" class="danger">Delete</button>
+  <button id="selDone" class="done">Done</button>
 </div>
 <div class="toast" id="toast"></div>
 <script src="app.js"></script>

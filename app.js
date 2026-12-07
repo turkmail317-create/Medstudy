@@ -1,20 +1,33 @@
 'use strict';
-/* MedStudy Hub v2 — offline HTML study library for iPad
+/* MedStudy Hub v3 — offline HTML study library for iPad
    - Files live in IndexedDB on this device
    - Each file's progress (ticked boxes, open sections, scroll position, and anything
      the file saves itself with localStorage) is kept separately per file */
 
 const DB_NAME = 'medstudy-hub-db', STORE = 'documents', UNSORTED = 'Unsorted';
+const COLORS = [
+  { id: 'red', hex: '#e5484d', name: 'Red' }, { id: 'orange', hex: '#f76b15', name: 'Orange' },
+  { id: 'yellow', hex: '#e2b100', name: 'Yellow' }, { id: 'green', hex: '#30a46c', name: 'Green' },
+  { id: 'blue', hex: '#3e7bfa', name: 'Blue' }, { id: 'purple', hex: '#8e4ec6', name: 'Purple' }
+];
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const $ = id => document.getElementById(id);
 let db, docs = [], folders = loadFolders(), activeDoc = null, currentView = 'library',
-  activeFolder = null, theme = safeGet('msh-theme') || 'light', editingId = null,
-  folderMode = 'create', frameUrl = null;
+  activeFolder = null, activeColor = null, theme = safeGet('msh-theme') || 'light', editingId = null,
+  folderMode = 'create', frameUrl = null, colorNames = loadNames(),
+  selectMode = false, selected = new Set(), lastList = [], suppressClickUntil = 0,
+  fileColor = null, fileReads = 0;
 
 /* ---------- small helpers ---------- */
 function safeGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function safeSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
 function loadFolders() { try { return JSON.parse(safeGet('msh-categories') || '[]'); } catch { return []; } }
 function saveFolders() { safeSet('msh-categories', JSON.stringify(folders)); }
+function loadNames() { try { return JSON.parse(safeGet('msh-color-names') || '{}'); } catch { return {}; } }
+function saveNames() { safeSet('msh-color-names', JSON.stringify(colorNames)); }
+function colorName(id) { return colorNames[id] || COLORS.find(c => c.id === id)?.name || id; }
+function colorHex(id) { return COLORS.find(c => c.id === id)?.hex || 'transparent'; }
+function markRead(d) { d.reads = (d.reads || 0) + 1; (d.readLog || (d.readLog = [])).push(Date.now()); }
 function uid() { return crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random(); }
 function niceDate(t) { return t ? new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'Not opened yet'; }
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2400); }
@@ -160,7 +173,7 @@ function withBridge(html, d) {
 }
 
 /* ---------- library ---------- */
-async function refresh() { await flushSaves(); docs = await dbGetAll(); render(); }
+async function refresh() { await flushSaves(); docs = await dbGetAll(); for (const id of [...selected]) if (!docs.some(d => d.id === id)) selected.delete(id); render(); }
 
 async function importFiles(fileList) {
   let added = 0, updated = 0;
@@ -170,7 +183,7 @@ async function importFiles(fileList) {
     const html = await file.text();
     const existing = docs.find(d => d.name === file.name);
     if (existing) { existing.html = html; existing.title = titleFrom(html, file.name); await dbPut(existing); updated++; }
-    else { await dbPut({ id: uid(), name: file.name, title: titleFrom(html, file.name), html, category: target, added: Date.now(), lastOpened: 0, bookmarked: false, progress: {} }); added++; }
+    else { await dbPut({ id: uid(), name: file.name, title: titleFrom(html, file.name), html, category: target, added: Date.now(), lastOpened: 0, bookmarked: false, progress: {}, reads: 0, readLog: [], color: null }); added++; }
   }
   await refresh();
   const parts = [];
@@ -179,19 +192,40 @@ async function importFiles(fileList) {
   const msg = parts.join(', '); toast(msg ? msg[0].toUpperCase() + msg.slice(1) : 'No HTML files selected');
 }
 
+/* Sorting. A–Z keeps numbers in order (Lecture 2 before Lecture 10).
+   "Number" sorts by the first number in the title, whatever comes before it. */
+function numPart(d) { const m = d.title.match(/\d.*$/) || d.name.match(/\d.*$/); return m ? m[0] : null; }
+function sortList(list, sort) {
+  const byTitle = (a, b) => collator.compare(a.title, b.title);
+  const byNum = dir => (a, b) => {
+    const x = numPart(a), y = numPart(b);
+    if (x === null && y === null) return byTitle(a, b);
+    if (x === null) return 1; if (y === null) return -1;
+    return dir * collator.compare(x, y) || byTitle(a, b);
+  };
+  switch (sort) {
+    case 'az': return list.sort(byTitle);
+    case 'za': return list.sort((a, b) => byTitle(b, a));
+    case 'num': return list.sort(byNum(1));
+    case 'numdesc': return list.sort(byNum(-1));
+    case 'mostread': return list.sort((a, b) => (b.reads || 0) - (a.reads || 0) || byTitle(a, b));
+    case 'leastread': return list.sort((a, b) => (a.reads || 0) - (b.reads || 0) || byTitle(a, b));
+    case 'newest': return list.sort((a, b) => b.added - a.added);
+    default: return list.sort((a, b) => (b.lastOpened || b.added) - (a.lastOpened || a.added));
+  }
+}
+
 function render() {
   const q = $('searchInput').value.toLowerCase().trim();
   let list = [...docs];
   if (currentView === 'bookmarks') list = list.filter(d => d.bookmarked);
-  if (currentView === 'recent') list = list.filter(d => d.lastOpened).sort((a, b) => b.lastOpened - a.lastOpened);
+  if (currentView === 'recent') list = list.filter(d => d.lastOpened);
   if (activeFolder) list = list.filter(d => (d.category || UNSORTED) === activeFolder);
-  if (q) list = list.filter(d => (d.title + ' ' + d.name + ' ' + d.category).toLowerCase().includes(q));
-  const sort = $('sortSelect').value;
-  if (currentView !== 'recent') {
-    if (sort === 'az') list.sort((a, b) => a.title.localeCompare(b.title));
-    else if (sort === 'newest') list.sort((a, b) => b.added - a.added);
-    else list.sort((a, b) => (b.lastOpened || b.added) - (a.lastOpened || a.added));
-  }
+  if (activeColor) list = list.filter(d => d.color === activeColor);
+  if (q) list = list.filter(d => (d.title + ' ' + d.name + ' ' + (d.category || '') + ' ' + (d.color ? colorName(d.color) : '')).toLowerCase().includes(q));
+  if (currentView === 'recent') list.sort((a, b) => b.lastOpened - a.lastOpened); else sortList(list, $('sortSelect').value);
+  lastList = list;
+
   $('totalCount').textContent = docs.length;
   $('statFiles').textContent = docs.length;
   $('statSaved').textContent = docs.filter(d => d.bookmarked).length;
@@ -199,30 +233,51 @@ function render() {
   $('resultCount').textContent = `${list.length} item${list.length === 1 ? '' : 's'}`;
   $('emptyState').classList.toggle('show', list.length === 0);
   const labels = { library: ['All materials', 'Your library', 'All your learning materials, together in one place.', 'Library'], recent: ['Recently opened', 'Pick up where you left off', 'Quick access to the files you have been studying.', 'Recently opened'], bookmarks: ['Your bookmarks', 'Saved materials', 'The resources you have saved for quick access.', 'Bookmarks'] }[currentView];
-  $('listHeading').textContent = activeFolder || labels[0];
-  $('pageTitle').textContent = activeFolder || labels[1];
-  $('pageSubtitle').textContent = activeFolder ? 'Files in this folder. Imports go straight into it.' : labels[2];
-  $('viewName').textContent = activeFolder || labels[3];
-  $('folderActions').classList.toggle('show', !!activeFolder && activeFolder !== UNSORTED);
+  const scope = activeFolder || (activeColor ? colorName(activeColor) : null);
+  $('listHeading').textContent = scope || labels[0];
+  $('pageTitle').textContent = scope || labels[1];
+  $('pageSubtitle').textContent = activeFolder ? 'Files in this folder. Imports go straight into it.' : activeColor ? 'Files with this colour tag.' : labels[2];
+  $('viewName').textContent = scope || labels[3];
+  $('folderActions').classList.toggle('show', !!activeFolder && activeFolder !== UNSORTED && !selectMode);
 
   const grid = $('libraryGrid'); grid.innerHTML = '';
-  list.forEach(d => {
-    const card = document.createElement('article'); card.className = 'file-card';
-    const icon = /quiz|question|usmle|test/i.test(d.title) ? 'quiz' : /pharm|katzung/i.test(d.category + ' ' + d.title) ? 'pharm' : '';
-    card.innerHTML = `<div class="file-top"><div class="file-icon ${icon}">▤</div><div class="card-btns"><button class="card-menu star"></button><button class="card-menu more" title="File options">⋯</button></div></div><h3></h3><div class="file-meta"></div><div class="file-progress"></div><div class="file-bottom"><span class="tag"></span><button class="open-link">OPEN →</button></div>`;
-    card.querySelector('h3').textContent = d.title;
-    card.querySelector('.file-meta').textContent = d.lastOpened ? 'Last opened ' + niceDate(d.lastOpened) : 'Added ' + niceDate(d.added);
-    const st = d.progress?.stats, pr = card.querySelector('.file-progress');
-    if (st && st.total) { const pct = Math.round(st.done / st.total * 100); pr.innerHTML = `<div class="bar"><i style="width:${pct}%"></i></div><small>${st.done}/${st.total} ticked</small>`; }
-    else if (d.progress?.scroll && Object.keys(d.progress.scroll).length) pr.innerHTML = '<small>↺ Opens where you stopped</small>';
-    card.querySelector('.tag').textContent = d.category || UNSORTED;
-    const star = card.querySelector('.star'); star.textContent = d.bookmarked ? '★' : '☆'; star.title = d.bookmarked ? 'Remove bookmark' : 'Bookmark';
-    star.onclick = async e => { e.stopPropagation(); d.bookmarked = !d.bookmarked; await dbPut(d); render(); };
-    card.querySelector('.more').onclick = e => { e.stopPropagation(); showFileModal(d.id); };
-    card.onclick = () => openDoc(d.id);
-    grid.append(card);
+  list.forEach(d => grid.append(makeCard(d)));
+  renderFolders(); renderColors(); updateBulkBar();
+}
+
+function makeCard(d) {
+  const card = document.createElement('article');
+  card.className = 'file-card' + (selectMode ? ' selecting' : '') + (selected.has(d.id) ? ' selected' : '');
+  if (d.color) { card.classList.add('tagged'); card.style.setProperty('--tag', colorHex(d.color)); }
+  const icon = /quiz|question|usmle|test/i.test(d.title) ? 'quiz' : /pharm|katzung/i.test((d.category || '') + ' ' + d.title) ? 'pharm' : '';
+  card.innerHTML = `<span class="sel-check">✓</span><div class="file-top"><div class="file-icon ${icon}">▤</div><div class="card-btns"><button class="card-menu star"></button><button class="card-menu more" title="File options">⋯</button></div></div><h3></h3><div class="file-meta"></div><div class="file-progress"></div><div class="file-bottom"><div class="chips"><span class="tag"></span><span class="color-chip"><i></i><b></b></span><span class="reads"></span></div><button class="open-link">OPEN →</button></div>`;
+  card.querySelector('h3').textContent = d.title;
+  card.querySelector('.file-meta').textContent = d.lastOpened ? 'Last opened ' + niceDate(d.lastOpened) : 'Added ' + niceDate(d.added);
+  const st = d.progress?.stats, pr = card.querySelector('.file-progress');
+  if (st && st.total) { const pct = Math.round(st.done / st.total * 100); pr.innerHTML = `<div class="bar"><i style="width:${pct}%"></i></div><small>${st.done}/${st.total} ticked</small>`; }
+  else if (d.progress?.scroll && Object.keys(d.progress.scroll).length) pr.innerHTML = '<small>↺ Opens where you stopped</small>';
+  card.querySelector('.tag').textContent = d.category || UNSORTED;
+  if (d.color) card.querySelector('.color-chip b').textContent = colorName(d.color);
+  const r = d.reads || 0, rd = card.querySelector('.reads');
+  if (r) { rd.textContent = `✓ Read ${r}×`; rd.classList.add(r >= 3 ? 'r3' : 'r' + r); }
+  const star = card.querySelector('.star'); star.textContent = d.bookmarked ? '★' : '☆'; star.title = d.bookmarked ? 'Remove bookmark' : 'Bookmark';
+  star.onclick = async e => { e.stopPropagation(); d.bookmarked = !d.bookmarked; await dbPut(d); render(); };
+  card.querySelector('.more').onclick = e => { e.stopPropagation(); showFileModal(d.id); };
+  card.onclick = () => {
+    if (Date.now() < suppressClickUntil) return;
+    if (selectMode) toggleSelect(d.id); else openDoc(d.id);
+  };
+  /* long-press a card to start selecting */
+  let timer = null, start = null;
+  card.addEventListener('pointerdown', e => {
+    if (selectMode || e.target.closest('button')) return;
+    start = [e.clientX, e.clientY]; clearTimeout(timer);
+    timer = setTimeout(() => { suppressClickUntil = Date.now() + 10000; if (navigator.vibrate) navigator.vibrate(15); enterSelect(d.id); }, 550);
   });
-  renderFolders();
+  card.addEventListener('pointermove', e => { if (start && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 10) clearTimeout(timer); });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => card.addEventListener(t, () => clearTimeout(timer)));
+  card.addEventListener('contextmenu', e => e.preventDefault());
+  return card;
 }
 
 function renderFolders() {
@@ -231,20 +286,99 @@ function renderFolders() {
     const b = document.createElement('button'); b.className = 'nav-item' + (activeFolder === c ? ' active' : '');
     b.innerHTML = '<span>▭</span>'; const t = document.createElement('span'); t.className = 'folder-name'; t.textContent = c; b.append(t);
     const n = document.createElement('b'); n.textContent = docs.filter(d => (d.category || UNSORTED) === c).length; b.append(n);
-    b.onclick = () => { activeFolder = c; currentView = 'library'; document.querySelectorAll('[data-view]').forEach(x => x.classList.remove('active')); render(); $('sidebar').classList.remove('open'); };
+    b.onclick = () => { activeFolder = c; activeColor = null; currentView = 'library'; clearViewButtons(); render(); $('sidebar').classList.remove('open'); };
     nav.append(b);
   });
+}
+
+function renderColors() {
+  const nav = $('colorNav'); nav.innerHTML = '';
+  const used = COLORS.filter(c => docs.some(d => d.color === c.id));
+  $('colorHint').style.display = used.length ? 'none' : 'block';
+  used.forEach(c => {
+    const b = document.createElement('button'); b.className = 'nav-item' + (activeColor === c.id ? ' active' : '');
+    b.style.setProperty('--tag', c.hex);
+    b.innerHTML = '<span class="dot-wrap"><i class="color-dot"></i></span>';
+    const t = document.createElement('span'); t.className = 'folder-name'; t.textContent = colorName(c.id); b.append(t);
+    const n = document.createElement('b'); n.textContent = docs.filter(d => d.color === c.id).length; b.append(n);
+    b.onclick = () => { activeColor = c.id; activeFolder = null; currentView = 'library'; clearViewButtons(); render(); $('sidebar').classList.remove('open'); };
+    nav.append(b);
+  });
+}
+/* the tap that ends a long-press should not also toggle the card */
+document.addEventListener('pointerup', () => { if (suppressClickUntil > Date.now() + 1000) suppressClickUntil = Date.now() + 150; }, true);
+function clearViewButtons() { document.querySelectorAll('[data-view]').forEach(x => x.classList.remove('active')); }
+
+/* ---------- selecting several files ---------- */
+function enterSelect(firstId) { selectMode = true; selected.clear(); if (firstId) selected.add(firstId); document.body.classList.add('selecting'); render(); }
+function exitSelect() { selectMode = false; selected.clear(); document.body.classList.remove('selecting'); render(); }
+function toggleSelect(id) { selected.has(id) ? selected.delete(id) : selected.add(id); render(); }
+function selectedDocs() { return docs.filter(d => selected.has(d.id)); }
+function updateBulkBar() {
+  $('bulkBar').classList.toggle('show', selectMode);
+  $('selectBtn').textContent = selectMode ? 'Cancel' : '☑ Select';
+  const n = selected.size;
+  $('selCount').textContent = `${n} selected`;
+  const allOn = lastList.length > 0 && lastList.every(d => selected.has(d.id));
+  $('selAllBtn').textContent = allOn ? 'Deselect all' : 'Select all';
+  ['bulkMove', 'bulkColor', 'bulkRead', 'bulkBookmark', 'bulkDelete'].forEach(id => $(id).disabled = n === 0);
+}
+async function bulkApply(fn, msg, keepSelection) {
+  const list = selectedDocs(); if (!list.length) return;
+  for (const d of list) { fn(d); await dbPut(d); }
+  if (!keepSelection) { selectMode = false; selected.clear(); document.body.classList.remove('selecting'); }
+  await refresh(); toast(msg(list.length));
+}
+function showMoveModal() {
+  const sel = $('moveFolder'); sel.innerHTML = '';
+  [...new Set([UNSORTED, ...allFolders()])].forEach(f => { const o = document.createElement('option'); o.value = o.textContent = f; sel.append(o); });
+  const o = document.createElement('option'); o.value = '__new__'; o.textContent = '＋ New folder…'; sel.append(o);
+  sel.value = activeFolder && activeFolder !== UNSORTED ? activeFolder : UNSORTED;
+  $('moveNewName').value = ''; $('moveNewWrap').style.display = 'none';
+  $('moveTitle').textContent = `Move ${selected.size} file${selected.size === 1 ? '' : 's'}`;
+  $('moveBackdrop').classList.add('show');
+}
+async function doMove() {
+  let target = $('moveFolder').value;
+  if (target === '__new__') {
+    target = $('moveNewName').value.trim(); if (!target) return toast('Enter a folder name');
+    if (!folders.includes(target)) { folders.push(target); saveFolders(); }
+  }
+  $('moveBackdrop').classList.remove('show');
+  await bulkApply(d => { d.category = target; }, n => `Moved ${n} file${n === 1 ? '' : 's'} to ${target}`);
+}
+function showColorModal() {
+  const box = $('colorChoices'); box.innerHTML = '';
+  [...COLORS, { id: null, hex: 'transparent' }].forEach(c => {
+    const b = document.createElement('button'); b.className = 'swatch-row' + (c.id ? '' : ' none'); b.style.setProperty('--sw', c.hex);
+    b.innerHTML = '<i></i>'; const t = document.createElement('span'); t.textContent = c.id ? colorName(c.id) : 'Remove colour'; b.append(t);
+    b.onclick = async () => { $('colorBackdrop').classList.remove('show'); await bulkApply(d => { d.color = c.id; }, n => c.id ? `Tagged ${n} as ${colorName(c.id)}` : `Removed colour from ${n}`, true); };
+    box.append(b);
+  });
+  $('colorTitle').textContent = `Colour for ${selected.size} file${selected.size === 1 ? '' : 's'}`;
+  $('colorBackdrop').classList.add('show');
+}
+async function bulkDelete() {
+  const n = selected.size; if (!n) return;
+  if (!confirm(`Delete ${n} file${n === 1 ? '' : 's'} from the library? Their progress is deleted too.`)) return;
+  for (const id of selected) await dbDelete(id);
+  selectMode = false; selected.clear(); document.body.classList.remove('selecting');
+  await refresh(); toast(`Deleted ${n} file${n === 1 ? '' : 's'}`);
 }
 
 /* ---------- viewer ---------- */
 async function openDoc(id) {
   const d = docs.find(x => x.id === id); if (!d) return;
   activeDoc = d; d.lastOpened = Date.now(); await dbPut(d);
-  $('viewerTitle').textContent = d.title; $('viewerBookmark').textContent = d.bookmarked ? '★' : '☆';
+  $('viewerTitle').textContent = d.title; $('viewerBookmark').textContent = d.bookmarked ? '★' : '☆'; updateReadBtn();
   if (frameUrl) URL.revokeObjectURL(frameUrl);
   frameUrl = URL.createObjectURL(new Blob([withBridge(d.html, d)], { type: 'text/html;charset=utf-8' }));
   $('documentFrame').src = frameUrl;
   $('viewer').classList.add('show');
+}
+function updateReadBtn() {
+  const r = activeDoc?.reads || 0, b = $('viewerRead');
+  b.textContent = r ? `✓ Read · ${r}×` : '✓ Mark as read'; b.classList.toggle('done', r > 0);
 }
 async function closeViewer() {
   $('documentFrame').src = 'about:blank';
@@ -275,8 +409,7 @@ async function saveFolder() {
     toast('Folder renamed');
   } else {
     if (!folders.includes(name)) { folders.push(name); saveFolders(); }
-    activeFolder = name; currentView = 'library';
-    document.querySelectorAll('[data-view]').forEach(x => x.classList.remove('active'));
+    activeFolder = name; activeColor = null; currentView = 'library'; clearViewButtons();
     toast('Folder created — imports now go here');
   }
   $('modalBackdrop').classList.remove('show'); refresh();
@@ -290,7 +423,37 @@ async function deleteFolder() {
   activeFolder = null; setView('library'); await refresh(); toast('Folder deleted');
 }
 
+/* ---------- colour tag names ---------- */
+function showNamesModal() {
+  const box = $('nameRows'); box.innerHTML = '';
+  COLORS.forEach(c => {
+    const row = document.createElement('label'); row.className = 'name-row'; row.style.setProperty('--sw', c.hex);
+    row.innerHTML = '<i></i>'; const inp = document.createElement('input'); inp.maxLength = 30; inp.placeholder = c.name; inp.value = colorNames[c.id] || ''; inp.dataset.id = c.id; row.append(inp); box.append(row);
+  });
+  $('namesBackdrop').classList.add('show');
+}
+function saveNamesFromModal() {
+  document.querySelectorAll('#nameRows input').forEach(i => { const v = i.value.trim(); if (v) colorNames[i.dataset.id] = v; else delete colorNames[i.dataset.id]; });
+  saveNames(); $('namesBackdrop').classList.remove('show'); render(); toast('Colour names saved');
+}
+
 /* ---------- file options ---------- */
+function buildSwatches() {
+  const box = $('fileSwatches'); box.innerHTML = '';
+  [{ id: null, hex: 'transparent' }, ...COLORS].forEach(c => {
+    const b = document.createElement('button'); b.type = 'button';
+    b.className = 'swatch' + (c.id ? '' : ' none') + (fileColor === c.id ? ' on' : '');
+    b.style.setProperty('--sw', c.hex); b.title = c.id ? colorName(c.id) : 'No colour'; if (!c.id) b.textContent = '⊘';
+    b.onclick = () => { fileColor = c.id; buildSwatches(); };
+    box.append(b);
+  });
+  $('fileColorName').textContent = fileColor ? colorName(fileColor) : 'No colour';
+}
+function updateStepper(d) {
+  $('readCount').textContent = fileReads;
+  const last = d.readLog?.length ? d.readLog[d.readLog.length - 1] : 0;
+  $('readLast').textContent = fileReads && last ? 'Last marked ' + niceDate(last) : '';
+}
 function showFileModal(id) {
   const d = docs.find(x => x.id === id); if (!d) return; editingId = id;
   $('fileTitle').value = d.title;
@@ -298,17 +461,23 @@ function showFileModal(id) {
   [...new Set([UNSORTED, ...allFolders()])].forEach(f => { const o = document.createElement('option'); o.value = o.textContent = f; sel.append(o); });
   sel.value = d.category || UNSORTED;
   $('fileName').textContent = d.name;
+  fileColor = d.color || null; fileReads = d.reads || 0;
+  buildSwatches(); updateStepper(d);
   $('fileBackdrop').classList.add('show');
 }
 async function saveFile() {
   const d = docs.find(x => x.id === editingId); if (!d) return;
   d.title = $('fileTitle').value.trim() || prettyName(d.name);
   d.category = $('fileFolder').value || UNSORTED;
+  d.color = fileColor;
+  const old = d.reads || 0;
+  if (fileReads > old) for (let i = old; i < fileReads; i++) markRead(d);
+  else if (fileReads < old) { d.reads = fileReads; d.readLog = (d.readLog || []).slice(0, fileReads); }
   await dbPut(d); $('fileBackdrop').classList.remove('show'); await refresh(); toast('Saved');
 }
 async function resetProgress() {
   const d = docs.find(x => x.id === editingId); if (!d) return;
-  if (!confirm('Reset all saved progress for this file? Ticks and reading position will be cleared.')) return;
+  if (!confirm('Reset saved progress for this file? Ticks and reading position are cleared (times read is kept).')) return;
   d.progress = {}; await dbPut(d); $('fileBackdrop').classList.remove('show'); await refresh(); toast('Progress reset');
 }
 async function deleteFile() {
@@ -318,26 +487,47 @@ async function deleteFile() {
 }
 
 function setView(view) {
-  currentView = view; activeFolder = null;
+  currentView = view; activeFolder = null; activeColor = null;
   document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view));
   render(); $('sidebar').classList.remove('open');
 }
 
 /* ---------- wiring ---------- */
+const closeModal = id => () => $(id).classList.remove('show');
 $('importBtn').onclick = $('emptyImportBtn').onclick = () => $('fileInput').click();
 $('fileInput').onchange = e => { const files = [...e.target.files]; e.target.value = ''; importFiles(files); };
-$('searchInput').oninput = render; $('sortSelect').onchange = render;
+$('searchInput').oninput = render;
+$('sortSelect').value = safeGet('msh-sort') || 'recent';
+if (!$('sortSelect').value) $('sortSelect').value = 'recent';
+$('sortSelect').onchange = () => { safeSet('msh-sort', $('sortSelect').value); render(); };
 $('newCategoryBtn').onclick = () => showFolderModal('create');
 $('renameFolderBtn').onclick = () => showFolderModal('rename');
 $('deleteFolderBtn').onclick = deleteFolder;
-$('modalClose').onclick = $('modalCancel').onclick = () => $('modalBackdrop').classList.remove('show');
+$('modalClose').onclick = $('modalCancel').onclick = closeModal('modalBackdrop');
 $('modalSave').onclick = saveFolder;
 $('categoryName').onkeydown = e => { if (e.key === 'Enter') saveFolder(); };
-$('fileClose').onclick = $('fileCancel').onclick = () => $('fileBackdrop').classList.remove('show');
+$('fileClose').onclick = $('fileCancel').onclick = closeModal('fileBackdrop');
 $('fileSave').onclick = saveFile; $('fileReset').onclick = resetProgress; $('fileDelete').onclick = deleteFile;
+$('readMinus').onclick = () => { fileReads = Math.max(0, fileReads - 1); updateStepper(docs.find(x => x.id === editingId) || {}); };
+$('readPlus').onclick = () => { fileReads++; updateStepper(docs.find(x => x.id === editingId) || {}); };
+$('selectBtn').onclick = () => selectMode ? exitSelect() : enterSelect();
+$('selDone').onclick = exitSelect;
+$('selAllBtn').onclick = () => { const allOn = lastList.length && lastList.every(d => selected.has(d.id)); lastList.forEach(d => allOn ? selected.delete(d.id) : selected.add(d.id)); render(); };
+$('bulkMove').onclick = showMoveModal;
+$('bulkColor').onclick = showColorModal;
+$('bulkRead').onclick = () => bulkApply(markRead, n => `Marked ${n} file${n === 1 ? '' : 's'} as read +1`, true);
+$('bulkBookmark').onclick = () => { const all = selectedDocs().every(d => d.bookmarked); bulkApply(d => { d.bookmarked = !all; }, n => `${all ? 'Removed bookmark from' : 'Bookmarked'} ${n} file${n === 1 ? '' : 's'}`, true); };
+$('bulkDelete').onclick = bulkDelete;
+$('moveFolder').onchange = () => { $('moveNewWrap').style.display = $('moveFolder').value === '__new__' ? 'block' : 'none'; if ($('moveFolder').value === '__new__') $('moveNewName').focus(); };
+$('moveSave').onclick = doMove; $('moveClose').onclick = $('moveCancel').onclick = closeModal('moveBackdrop');
+$('colorClose').onclick = closeModal('colorBackdrop');
+$('editColorsBtn').onclick = showNamesModal;
+$('namesSave').onclick = saveNamesFromModal; $('namesClose').onclick = $('namesCancel').onclick = closeModal('namesBackdrop');
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && selectMode && !document.querySelector('.modal-backdrop.show')) exitSelect(); });
 document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
 $('backBtn').onclick = $('viewerClose').onclick = closeViewer;
 $('viewerBookmark').onclick = async () => { if (!activeDoc) return; activeDoc.bookmarked = !activeDoc.bookmarked; await dbPut(activeDoc); $('viewerBookmark').textContent = activeDoc.bookmarked ? '★' : '☆'; };
+$('viewerRead').onclick = async () => { if (!activeDoc) return; markRead(activeDoc); await dbPut(activeDoc); updateReadBtn(); toast(`Marked as read — ${activeDoc.reads}× so far`); };
 $('menuBtn').onclick = () => $('sidebar').classList.toggle('open');
 function applyTheme() { document.body.classList.toggle('dark', theme === 'dark'); safeSet('msh-theme', theme); }
 $('themeBtn').onclick = () => { theme = theme === 'dark' ? 'light' : 'dark'; applyTheme(); }; applyTheme();
@@ -345,7 +535,7 @@ $('themeBtn').onclick = () => { theme = theme === 'dark' ? 'light' : 'dark'; app
 $('backupBtn').onclick = async () => {
   await flushSaves();
   const data = await dbGetAll();
-  const blob = new Blob([JSON.stringify({ app: 'MedStudy Hub', version: 2, exported: new Date().toISOString(), folders, documents: data })], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ app: 'MedStudy Hub', version: 3, exported: new Date().toISOString(), folders, colorNames, documents: data })], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
   a.download = `medstudy-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast('Backup exported — save it to Files');
@@ -357,6 +547,7 @@ $('backupInput').onchange = async e => {
     if (!Array.isArray(data.documents)) throw Error();
     for (const d of data.documents) await dbPut(d);
     if (Array.isArray(data.folders)) { folders = [...new Set([...folders, ...data.folders])]; saveFolders(); }
+    if (data.colorNames && typeof data.colorNames === 'object') { colorNames = { ...data.colorNames, ...colorNames }; saveNames(); }
     await refresh(); toast(`Restored ${data.documents.length} files`);
   } catch { toast('That backup file could not be read'); }
   e.target.value = '';
@@ -365,5 +556,14 @@ $('backupInput').onchange = async e => {
 (async () => {
   try { db = await openDB(); await refresh(); } catch { toast('Storage unavailable in this browser'); }
   try { if (navigator.storage?.persist) await navigator.storage.persist(); } catch {}
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('./sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    const hadController = !!navigator.serviceWorker.controller, started = Date.now();
+    /* when a new version arrives right after launch, switch to it straight away */
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) return;
+      if (Date.now() - started < 15000 && !activeDoc && !selectMode) { flushSaves().then(() => location.reload()); }
+      else toast('App updated — it will refresh next time you open it');
+    });
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
 })();
