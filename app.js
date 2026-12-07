@@ -1,0 +1,369 @@
+'use strict';
+/* MedStudy Hub v2 — offline HTML study library for iPad
+   - Files live in IndexedDB on this device
+   - Each file's progress (ticked boxes, open sections, scroll position, and anything
+     the file saves itself with localStorage) is kept separately per file */
+
+const DB_NAME = 'medstudy-hub-db', STORE = 'documents', UNSORTED = 'Unsorted';
+const $ = id => document.getElementById(id);
+let db, docs = [], folders = loadFolders(), activeDoc = null, currentView = 'library',
+  activeFolder = null, theme = safeGet('msh-theme') || 'light', editingId = null,
+  folderMode = 'create', frameUrl = null;
+
+/* ---------- small helpers ---------- */
+function safeGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function safeSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+function loadFolders() { try { return JSON.parse(safeGet('msh-categories') || '[]'); } catch { return []; } }
+function saveFolders() { safeSet('msh-categories', JSON.stringify(folders)); }
+function uid() { return crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random(); }
+function niceDate(t) { return t ? new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'Not opened yet'; }
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2400); }
+function titleFrom(html, name) {
+  try { const d = new DOMParser().parseFromString(html, 'text/html'); return d.querySelector('title')?.textContent.trim() || prettyName(name); }
+  catch { return prettyName(name); }
+}
+function prettyName(name) { return name.replace(/\.html?$/i, '').replace(/[-_]+/g, ' ').trim(); }
+function allFolders() { return [...new Set([...folders, ...docs.map(d => d.category || UNSORTED)])].sort((a, b) => a === UNSORTED ? 1 : b === UNSORTED ? -1 : a.localeCompare(b)); }
+
+/* ---------- IndexedDB ---------- */
+function openDB() { return new Promise((resolve, reject) => { const req = indexedDB.open(DB_NAME, 1); req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' }); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); }); }
+function dbPut(doc) { return new Promise((res, rej) => { const tx = db.transaction(STORE, 'readwrite'); tx.objectStore(STORE).put(doc); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); }
+function dbGetAll() { return new Promise((res, rej) => { const r = db.transaction(STORE).objectStore(STORE).getAll(); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+function dbDelete(id) { return new Promise((res, rej) => { const tx = db.transaction(STORE, 'readwrite'); tx.objectStore(STORE).delete(id); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); }
+
+/* ---------- progress saving (debounced) ---------- */
+const pending = new Map(); let saveTimer = null;
+function queueSave(d) { pending.set(d.id, d); clearTimeout(saveTimer); saveTimer = setTimeout(flushSaves, 300); }
+async function flushSaves() { clearTimeout(saveTimer); const list = [...pending.values()]; pending.clear(); for (const d of list) { try { await dbPut(d); } catch {} } }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSaves(); });
+window.addEventListener('pagehide', flushSaves);
+
+window.addEventListener('message', e => {
+  const m = e.data, frame = $('documentFrame');
+  if (!m || m.msh !== 1 || e.source !== frame.contentWindow) return;
+  const d = docs.find(x => x.id === m.doc); if (!d) return;
+  const p = d.progress || (d.progress = {});
+  if (m.type === 'ls') p.ls = m.data;
+  else if (m.type === 'scroll') p.scroll = m.data;
+  else if (m.type === 'state') { p.inputs = m.data.inputs; p.details = m.data.details; p.stats = m.data.stats; }
+  else return;
+  p.updated = Date.now();
+  queueSave(d);
+});
+
+/* This function is injected into every study file. It runs inside the sandboxed viewer,
+   restores saved progress and reports changes back to the app. */
+function bridge(S) {
+  var DOC = S.doc, P = S.p || {}, has = Object.prototype.hasOwnProperty;
+  var lsData = Object.assign({}, P.ls || {});
+  var savedInputs = Object.assign({}, P.inputs || {}), inputs = Object.assign({}, savedInputs);
+  var savedDetails = Object.assign({}, P.details || {}), details = Object.assign({}, savedDetails);
+  var savedScroll = Object.assign({}, P.scroll || {}), scrollNow = Object.assign({}, savedScroll);
+  var restoreWindow = true, userActed = false;
+  function send(type, data) { try { parent.postMessage({ msh: 1, doc: DOC, type: type, data: data }, '*'); } catch (e) {} }
+
+  /* 1. Give the file its own private localStorage, saved in the app */
+  function makeStore(data, onChange) {
+    var api = {
+      getItem: function (k) { k = String(k); return has.call(data, k) ? data[k] : null; },
+      setItem: function (k, v) { data[String(k)] = String(v); if (onChange) onChange(); },
+      removeItem: function (k) { delete data[String(k)]; if (onChange) onChange(); },
+      clear: function () { Object.keys(data).forEach(function (k) { delete data[k]; }); if (onChange) onChange(); },
+      key: function (i) { var ks = Object.keys(data); return i < ks.length ? ks[i] : null; }
+    };
+    return new Proxy(api, {
+      get: function (t, p) { if (p === 'length') return Object.keys(data).length; if (p in t) return t[p]; if (typeof p === 'symbol') return undefined; return t.getItem(p); },
+      set: function (t, p, v) { t.setItem(p, v); return true; },
+      deleteProperty: function (t, p) { t.removeItem(p); return true; },
+      has: function (t, p) { return p in t || has.call(data, p); },
+      ownKeys: function () { return Object.keys(data); },
+      getOwnPropertyDescriptor: function (t, p) { return has.call(data, p) ? { value: data[p], enumerable: true, configurable: true, writable: true } : undefined; }
+    });
+  }
+  var local = makeStore(lsData, function () { send('ls', lsData); }), session = makeStore({}, null);
+  try { Object.defineProperty(window, 'localStorage', { configurable: true, get: function () { return local; } }); } catch (e) {}
+  try { Object.defineProperty(window, 'sessionStorage', { configurable: true, get: function () { return session; } }); } catch (e) {}
+
+  /* 2. Checkboxes, radio buttons and collapsible <details> sections */
+  var touched = new WeakSet(), restored = new WeakSet();
+  function boxes() { return Array.prototype.slice.call(document.querySelectorAll('input[type=checkbox],input[type=radio]')); }
+  function dets() { return Array.prototype.slice.call(document.querySelectorAll('details')); }
+  function keyOf(el, i, pre) { return el.id ? '#' + el.id : pre + i; }
+  function snapshot() {
+    var done = 0, total = 0;
+    boxes().forEach(function (el, i) {
+      var k = keyOf(el, i, 'i'), v;
+      if (!restoreWindow || restored.has(el) || touched.has(el) || !has.call(savedInputs, k)) { inputs[k] = el.checked; v = el.checked; }
+      else v = savedInputs[k];
+      if (el.type === 'checkbox') { total++; if (v) done++; }
+    });
+    dets().forEach(function (el, i) { details[keyOf(el, i, 'd')] = el.open; });
+    send('state', { inputs: inputs, details: details, stats: { done: done, total: total } });
+  }
+  function restoreInputs() {
+    boxes().forEach(function (el, i) {
+      var k = keyOf(el, i, 'i');
+      if (touched.has(el) || restored.has(el) || !has.call(savedInputs, k)) return;
+      restored.add(el);
+      var want = !!savedInputs[k];
+      if (el.checked !== want && !(el.type === 'radio' && !want)) { try { el.click(); } catch (e) {} if (el.checked !== want) el.checked = want; }
+    });
+    dets().forEach(function (el, i) { var k = keyOf(el, i, 'd'); if (has.call(savedDetails, k) && !restored.has(el)) { restored.add(el); el.open = !!savedDetails[k]; } });
+  }
+  document.addEventListener('change', function (e) { var t = e.target; if (t && t.matches && t.matches('input[type=checkbox],input[type=radio]')) { if (e.isTrusted) touched.add(t); snapshot(); } }, true);
+  document.addEventListener('click', function () { setTimeout(snapshot, 60); }, true);
+  document.addEventListener('toggle', function () { snapshot(); }, true);
+
+  /* 3. Scroll position (the page itself and any scrolling panels inside it) */
+  function pathOf(el) {
+    if (!el || el === document || el === document.documentElement || el === document.body || el === document.scrollingElement) return 'w';
+    var parts = [];
+    while (el && el.parentElement && el !== document.body) { var i = 0, s = el; while ((s = s.previousElementSibling)) i++; parts.unshift(i); el = el.parentElement; }
+    return parts.join('.');
+  }
+  function fromPath(p) { var el = document.body, parts = p.split('.'); for (var i = 0; i < parts.length && el; i++) el = el.children[+parts[i]]; return el; }
+  function applyScroll() {
+    if (userActed) return;
+    Object.keys(savedScroll).forEach(function (p) {
+      var y = savedScroll[p];
+      if (p === 'w') window.scrollTo(0, y); else { var el = fromPath(p); if (el) el.scrollTop = y; }
+    });
+  }
+  var scrollTimer;
+  addEventListener('scroll', function (e) {
+    if (!userActed) return; /* ignore our own restore jumps */
+    var p = pathOf(e.target);
+    scrollNow[p] = p === 'w' ? (window.scrollY || document.documentElement.scrollTop || 0) : e.target.scrollTop;
+    clearTimeout(scrollTimer); scrollTimer = setTimeout(function () { send('scroll', scrollNow); }, 250);
+  }, { capture: true, passive: true });
+  ['touchstart', 'pointerdown', 'wheel', 'keydown'].forEach(function (t) { addEventListener(t, function () { userActed = true; }, { capture: true, passive: true }); });
+
+  /* 4. Restore in a few passes, because some files build their content with JavaScript */
+  function restoreAll() { restoreInputs(); applyScroll(); }
+  document.addEventListener('DOMContentLoaded', restoreAll);
+  addEventListener('load', function () {
+    restoreAll(); setTimeout(restoreAll, 300); setTimeout(restoreAll, 900);
+    setTimeout(function () { restoreAll(); restoreWindow = false; snapshot(); }, 1600);
+  });
+  addEventListener('pagehide', function () { snapshot(); if (userActed) send('scroll', scrollNow); });
+}
+
+function withBridge(html, d) {
+  const state = JSON.stringify({ doc: d.id, p: d.progress || {} })
+    .replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, c => '\\u' + c.charCodeAt(0).toString(16));
+  const tag = '<script>(' + bridge.toString() + ')(' + state + ');<\/script>';
+  for (const re of [/<head(\s[^>]*)?>/i, /<html(\s[^>]*)?>/i, /<!doctype[^>]*>/i]) {
+    const m = html.match(re);
+    if (m) { const at = m.index + m[0].length; return html.slice(0, at) + tag + html.slice(at); }
+  }
+  return tag + html;
+}
+
+/* ---------- library ---------- */
+async function refresh() { await flushSaves(); docs = await dbGetAll(); render(); }
+
+async function importFiles(fileList) {
+  let added = 0, updated = 0;
+  const target = activeFolder || UNSORTED;
+  for (const file of fileList) {
+    if (!/\.html?$/i.test(file.name)) continue;
+    const html = await file.text();
+    const existing = docs.find(d => d.name === file.name);
+    if (existing) { existing.html = html; existing.title = titleFrom(html, file.name); await dbPut(existing); updated++; }
+    else { await dbPut({ id: uid(), name: file.name, title: titleFrom(html, file.name), html, category: target, added: Date.now(), lastOpened: 0, bookmarked: false, progress: {} }); added++; }
+  }
+  await refresh();
+  const parts = [];
+  if (added) parts.push(`Added ${added} file${added === 1 ? '' : 's'}${target !== UNSORTED ? ' to ' + target : ''}`);
+  if (updated) parts.push(`updated ${updated} (progress kept)`);
+  const msg = parts.join(', '); toast(msg ? msg[0].toUpperCase() + msg.slice(1) : 'No HTML files selected');
+}
+
+function render() {
+  const q = $('searchInput').value.toLowerCase().trim();
+  let list = [...docs];
+  if (currentView === 'bookmarks') list = list.filter(d => d.bookmarked);
+  if (currentView === 'recent') list = list.filter(d => d.lastOpened).sort((a, b) => b.lastOpened - a.lastOpened);
+  if (activeFolder) list = list.filter(d => (d.category || UNSORTED) === activeFolder);
+  if (q) list = list.filter(d => (d.title + ' ' + d.name + ' ' + d.category).toLowerCase().includes(q));
+  const sort = $('sortSelect').value;
+  if (currentView !== 'recent') {
+    if (sort === 'az') list.sort((a, b) => a.title.localeCompare(b.title));
+    else if (sort === 'newest') list.sort((a, b) => b.added - a.added);
+    else list.sort((a, b) => (b.lastOpened || b.added) - (a.lastOpened || a.added));
+  }
+  $('totalCount').textContent = docs.length;
+  $('statFiles').textContent = docs.length;
+  $('statSaved').textContent = docs.filter(d => d.bookmarked).length;
+  $('statRecent').textContent = docs.filter(d => d.lastOpened).length;
+  $('resultCount').textContent = `${list.length} item${list.length === 1 ? '' : 's'}`;
+  $('emptyState').classList.toggle('show', list.length === 0);
+  const labels = { library: ['All materials', 'Your library', 'All your learning materials, together in one place.', 'Library'], recent: ['Recently opened', 'Pick up where you left off', 'Quick access to the files you have been studying.', 'Recently opened'], bookmarks: ['Your bookmarks', 'Saved materials', 'The resources you have saved for quick access.', 'Bookmarks'] }[currentView];
+  $('listHeading').textContent = activeFolder || labels[0];
+  $('pageTitle').textContent = activeFolder || labels[1];
+  $('pageSubtitle').textContent = activeFolder ? 'Files in this folder. Imports go straight into it.' : labels[2];
+  $('viewName').textContent = activeFolder || labels[3];
+  $('folderActions').classList.toggle('show', !!activeFolder && activeFolder !== UNSORTED);
+
+  const grid = $('libraryGrid'); grid.innerHTML = '';
+  list.forEach(d => {
+    const card = document.createElement('article'); card.className = 'file-card';
+    const icon = /quiz|question|usmle|test/i.test(d.title) ? 'quiz' : /pharm|katzung/i.test(d.category + ' ' + d.title) ? 'pharm' : '';
+    card.innerHTML = `<div class="file-top"><div class="file-icon ${icon}">▤</div><div class="card-btns"><button class="card-menu star"></button><button class="card-menu more" title="File options">⋯</button></div></div><h3></h3><div class="file-meta"></div><div class="file-progress"></div><div class="file-bottom"><span class="tag"></span><button class="open-link">OPEN →</button></div>`;
+    card.querySelector('h3').textContent = d.title;
+    card.querySelector('.file-meta').textContent = d.lastOpened ? 'Last opened ' + niceDate(d.lastOpened) : 'Added ' + niceDate(d.added);
+    const st = d.progress?.stats, pr = card.querySelector('.file-progress');
+    if (st && st.total) { const pct = Math.round(st.done / st.total * 100); pr.innerHTML = `<div class="bar"><i style="width:${pct}%"></i></div><small>${st.done}/${st.total} ticked</small>`; }
+    else if (d.progress?.scroll && Object.keys(d.progress.scroll).length) pr.innerHTML = '<small>↺ Opens where you stopped</small>';
+    card.querySelector('.tag').textContent = d.category || UNSORTED;
+    const star = card.querySelector('.star'); star.textContent = d.bookmarked ? '★' : '☆'; star.title = d.bookmarked ? 'Remove bookmark' : 'Bookmark';
+    star.onclick = async e => { e.stopPropagation(); d.bookmarked = !d.bookmarked; await dbPut(d); render(); };
+    card.querySelector('.more').onclick = e => { e.stopPropagation(); showFileModal(d.id); };
+    card.onclick = () => openDoc(d.id);
+    grid.append(card);
+  });
+  renderFolders();
+}
+
+function renderFolders() {
+  const nav = $('categoryNav'); nav.innerHTML = '';
+  allFolders().forEach(c => {
+    const b = document.createElement('button'); b.className = 'nav-item' + (activeFolder === c ? ' active' : '');
+    b.innerHTML = '<span>▭</span>'; const t = document.createElement('span'); t.className = 'folder-name'; t.textContent = c; b.append(t);
+    const n = document.createElement('b'); n.textContent = docs.filter(d => (d.category || UNSORTED) === c).length; b.append(n);
+    b.onclick = () => { activeFolder = c; currentView = 'library'; document.querySelectorAll('[data-view]').forEach(x => x.classList.remove('active')); render(); $('sidebar').classList.remove('open'); };
+    nav.append(b);
+  });
+}
+
+/* ---------- viewer ---------- */
+async function openDoc(id) {
+  const d = docs.find(x => x.id === id); if (!d) return;
+  activeDoc = d; d.lastOpened = Date.now(); await dbPut(d);
+  $('viewerTitle').textContent = d.title; $('viewerBookmark').textContent = d.bookmarked ? '★' : '☆';
+  if (frameUrl) URL.revokeObjectURL(frameUrl);
+  frameUrl = URL.createObjectURL(new Blob([withBridge(d.html, d)], { type: 'text/html;charset=utf-8' }));
+  $('documentFrame').src = frameUrl;
+  $('viewer').classList.add('show');
+}
+async function closeViewer() {
+  $('documentFrame').src = 'about:blank';
+  $('viewer').classList.remove('show'); activeDoc = null;
+  setTimeout(async () => { await flushSaves(); render(); }, 150);
+}
+
+/* ---------- folders ---------- */
+function showFolderModal(mode) {
+  folderMode = mode;
+  $('modalTitle').textContent = mode === 'rename' ? 'Rename folder' : 'New folder';
+  $('modalDescription').textContent = mode === 'rename' ? 'Files inside keep their progress.' : 'Create a folder to organize your study files.';
+  $('modalSave').textContent = mode === 'rename' ? 'Rename' : 'Create folder';
+  $('categoryName').value = mode === 'rename' ? activeFolder : '';
+  $('modalBackdrop').classList.add('show'); $('categoryName').focus();
+}
+async function saveFolder() {
+  const name = $('categoryName').value.trim();
+  if (!name) return toast('Enter a folder name');
+  if (folderMode === 'rename') {
+    const old = activeFolder;
+    if (name !== old) {
+      if (allFolders().includes(name)) return toast('A folder with that name already exists');
+      folders = folders.filter(f => f !== old); folders.push(name); saveFolders();
+      for (const d of docs.filter(d => d.category === old)) { d.category = name; await dbPut(d); }
+      activeFolder = name;
+    }
+    toast('Folder renamed');
+  } else {
+    if (!folders.includes(name)) { folders.push(name); saveFolders(); }
+    activeFolder = name; currentView = 'library';
+    document.querySelectorAll('[data-view]').forEach(x => x.classList.remove('active'));
+    toast('Folder created — imports now go here');
+  }
+  $('modalBackdrop').classList.remove('show'); refresh();
+}
+async function deleteFolder() {
+  const name = activeFolder; if (!name || name === UNSORTED) return;
+  const inside = docs.filter(d => d.category === name);
+  if (!confirm(`Delete the folder "${name}"? ${inside.length ? `Its ${inside.length} file${inside.length === 1 ? '' : 's'} will move to Unsorted (not deleted).` : ''}`)) return;
+  for (const d of inside) { d.category = UNSORTED; await dbPut(d); }
+  folders = folders.filter(f => f !== name); saveFolders();
+  activeFolder = null; setView('library'); await refresh(); toast('Folder deleted');
+}
+
+/* ---------- file options ---------- */
+function showFileModal(id) {
+  const d = docs.find(x => x.id === id); if (!d) return; editingId = id;
+  $('fileTitle').value = d.title;
+  const sel = $('fileFolder'); sel.innerHTML = '';
+  [...new Set([UNSORTED, ...allFolders()])].forEach(f => { const o = document.createElement('option'); o.value = o.textContent = f; sel.append(o); });
+  sel.value = d.category || UNSORTED;
+  $('fileName').textContent = d.name;
+  $('fileBackdrop').classList.add('show');
+}
+async function saveFile() {
+  const d = docs.find(x => x.id === editingId); if (!d) return;
+  d.title = $('fileTitle').value.trim() || prettyName(d.name);
+  d.category = $('fileFolder').value || UNSORTED;
+  await dbPut(d); $('fileBackdrop').classList.remove('show'); await refresh(); toast('Saved');
+}
+async function resetProgress() {
+  const d = docs.find(x => x.id === editingId); if (!d) return;
+  if (!confirm('Reset all saved progress for this file? Ticks and reading position will be cleared.')) return;
+  d.progress = {}; await dbPut(d); $('fileBackdrop').classList.remove('show'); await refresh(); toast('Progress reset');
+}
+async function deleteFile() {
+  const d = docs.find(x => x.id === editingId); if (!d) return;
+  if (!confirm(`Delete "${d.title}" from the library? This also deletes its progress.`)) return;
+  await dbDelete(d.id); $('fileBackdrop').classList.remove('show'); await refresh(); toast('File deleted');
+}
+
+function setView(view) {
+  currentView = view; activeFolder = null;
+  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  render(); $('sidebar').classList.remove('open');
+}
+
+/* ---------- wiring ---------- */
+$('importBtn').onclick = $('emptyImportBtn').onclick = () => $('fileInput').click();
+$('fileInput').onchange = e => { const files = [...e.target.files]; e.target.value = ''; importFiles(files); };
+$('searchInput').oninput = render; $('sortSelect').onchange = render;
+$('newCategoryBtn').onclick = () => showFolderModal('create');
+$('renameFolderBtn').onclick = () => showFolderModal('rename');
+$('deleteFolderBtn').onclick = deleteFolder;
+$('modalClose').onclick = $('modalCancel').onclick = () => $('modalBackdrop').classList.remove('show');
+$('modalSave').onclick = saveFolder;
+$('categoryName').onkeydown = e => { if (e.key === 'Enter') saveFolder(); };
+$('fileClose').onclick = $('fileCancel').onclick = () => $('fileBackdrop').classList.remove('show');
+$('fileSave').onclick = saveFile; $('fileReset').onclick = resetProgress; $('fileDelete').onclick = deleteFile;
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
+$('backBtn').onclick = $('viewerClose').onclick = closeViewer;
+$('viewerBookmark').onclick = async () => { if (!activeDoc) return; activeDoc.bookmarked = !activeDoc.bookmarked; await dbPut(activeDoc); $('viewerBookmark').textContent = activeDoc.bookmarked ? '★' : '☆'; };
+$('menuBtn').onclick = () => $('sidebar').classList.toggle('open');
+function applyTheme() { document.body.classList.toggle('dark', theme === 'dark'); safeSet('msh-theme', theme); }
+$('themeBtn').onclick = () => { theme = theme === 'dark' ? 'light' : 'dark'; applyTheme(); }; applyTheme();
+
+$('backupBtn').onclick = async () => {
+  await flushSaves();
+  const data = await dbGetAll();
+  const blob = new Blob([JSON.stringify({ app: 'MedStudy Hub', version: 2, exported: new Date().toISOString(), folders, documents: data })], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = `medstudy-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast('Backup exported — save it to Files');
+};
+$('restoreBtn').onclick = () => $('backupInput').click();
+$('backupInput').onchange = async e => {
+  try {
+    const data = JSON.parse(await e.target.files[0].text());
+    if (!Array.isArray(data.documents)) throw Error();
+    for (const d of data.documents) await dbPut(d);
+    if (Array.isArray(data.folders)) { folders = [...new Set([...folders, ...data.folders])]; saveFolders(); }
+    await refresh(); toast(`Restored ${data.documents.length} files`);
+  } catch { toast('That backup file could not be read'); }
+  e.target.value = '';
+};
+
+(async () => {
+  try { db = await openDB(); await refresh(); } catch { toast('Storage unavailable in this browser'); }
+  try { if (navigator.storage?.persist) await navigator.storage.persist(); } catch {}
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('./sw.js').catch(() => {});
+})();

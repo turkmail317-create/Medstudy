@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<meta name="description" content="Your personal offline study library.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MedStudy">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<title>MedStudy Hub</title>
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><div class="brand-mark">M</div><div><strong>MedStudy</strong><span>PERSONAL LEARNING HUB</span></div></div>
+    <button class="nav-item active" data-view="library"><span>▦</span> Library <b id="totalCount">0</b></button>
+    <button class="nav-item" data-view="recent"><span>◷</span> Recently opened</button>
+    <button class="nav-item" data-view="bookmarks"><span>☆</span> Bookmarks</button>
+    <div class="side-label">YOUR FOLDERS</div>
+    <div id="categoryNav" class="category-nav"></div>
+    <div class="sidebar-bottom">
+      <div class="offline-indicator"><i></i><span>Library stored on this device</span></div>
+      <button class="nav-item" id="backupBtn"><span>⇧</span> Backup library</button>
+      <button class="nav-item" id="restoreBtn"><span>⇩</span> Restore backup</button>
+      <input type="file" id="backupInput" accept="application/json,.json" hidden>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <button class="mobile-menu" id="menuBtn" aria-label="Open menu">☰</button>
+      <div class="breadcrumb">MY WORKSPACE <span>/</span> <strong id="viewName">Library</strong></div>
+      <div class="top-actions">
+        <button class="icon-btn" id="themeBtn" title="Toggle theme">◐</button>
+        <button class="primary-btn" id="importBtn">＋ <span>Import files</span></button>
+        <input type="file" id="fileInput" accept=".html,.htm,text/html" multiple hidden>
+      </div>
+    </header>
+    <section class="content">
+      <div class="welcome-row">
+        <div><div class="eyebrow">YOUR STUDY SPACE</div><h1 id="pageTitle">Your library</h1><p id="pageSubtitle">All your learning materials, together in one place.</p></div>
+        <div class="date-chip"><span class="pulse"></span> PERSONAL LIBRARY</div>
+      </div>
+      <div class="stats">
+        <div class="stat-card"><span class="stat-icon blue">▤</span><div><strong id="statFiles">0</strong><small>STUDY FILES</small></div></div>
+        <div class="stat-card"><span class="stat-icon purple">☆</span><div><strong id="statSaved">0</strong><small>BOOKMARKED</small></div></div>
+        <div class="stat-card"><span class="stat-icon green">◷</span><div><strong id="statRecent">0</strong><small>RECENTLY OPENED</small></div></div>
+      </div>
+      <div class="toolbar">
+        <label class="search"><span>⌕</span><input id="searchInput" type="search" placeholder="Search titles and folders…"></label>
+        <select id="sortSelect" aria-label="Sort files"><option value="recent">Recently opened</option><option value="newest">Recently added</option><option value="az">Title A–Z</option></select>
+        <button class="outline-btn" id="newCategoryBtn">＋ Folder</button>
+      </div>
+      <div class="section-heading"><div><h2 id="listHeading">All materials</h2><p id="resultCount">0 items</p></div><div class="folder-actions" id="folderActions"><button class="outline-btn" id="renameFolderBtn">Rename folder</button><button class="outline-btn danger" id="deleteFolderBtn">Delete folder</button></div></div>
+      <div id="libraryGrid" class="library-grid"></div>
+      <div id="emptyState" class="empty-state">
+        <div class="empty-art">＋</div><h3>Your library starts here</h3>
+        <p>Import your HTML study files from the Files app. They stay on this iPad, and your ticks and reading position are saved for each file.</p>
+        <button class="primary-btn" id="emptyImportBtn">Import your first files</button>
+      </div>
+      <footer>MEDSTUDY HUB <span>•</span> Your files and progress stay on this iPad. Export a backup now and then.</footer>
+    </section>
+  </main>
+</div>
+<div class="modal-backdrop" id="modalBackdrop">
+  <div class="modal">
+    <button class="modal-close" id="modalClose">×</button>
+    <div class="eyebrow">ORGANIZE YOUR LIBRARY</div><h2 id="modalTitle">New folder</h2>
+    <p id="modalDescription">Create a folder to organize your study files.</p>
+    <label class="field-label">FOLDER NAME<input id="categoryName" maxlength="40" placeholder="e.g. Cardiology"></label>
+    <div class="modal-actions"><button class="outline-btn" id="modalCancel">Cancel</button><button class="primary-btn" id="modalSave">Create folder</button></div>
+  </div>
+</div>
+<div class="modal-backdrop" id="fileBackdrop">
+  <div class="modal">
+    <button class="modal-close" id="fileClose">×</button>
+    <div class="eyebrow">FILE OPTIONS</div><h2>Edit file</h2>
+    <p id="fileName" class="file-name"></p>
+    <label class="field-label">TITLE<input id="fileTitle" maxlength="120"></label>
+    <label class="field-label">FOLDER<select id="fileFolder"></select></label>
+    <div class="danger-row"><button class="outline-btn" id="fileReset">Reset progress</button><button class="outline-btn danger" id="fileDelete">Delete file</button></div>
+    <div class="modal-actions"><button class="outline-btn" id="fileCancel">Cancel</button><button class="primary-btn" id="fileSave">Save</button></div>
+  </div>
+</div>
+<div class="viewer" id="viewer">
+  <div class="viewer-bar"><button class="outline-btn" id="backBtn">← Library</button><div class="viewer-title" id="viewerTitle">Study file</div><button class="icon-btn" id="viewerBookmark" title="Bookmark">☆</button><button class="icon-btn" id="viewerClose" title="Close">×</button></div>
+  <iframe id="documentFrame" title="Study material" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"></iframe>
+</div>
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
