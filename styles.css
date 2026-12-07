@@ -57,3 +57,6 @@ body.selecting .content{padding-bottom:130px}body.selecting .toast{bottom:110px}
 .read-btn{height:38px;font-weight:700;white-space:nowrap}.read-btn.done{color:#2f9c76;border-color:#9fdcc4}
 .modal{max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);overflow-y:auto}
 @media(max-width:760px){.read-btn{padding:0 9px;font-size:10px}}
+/* v4: file problem indicator */
+.warn-btn{display:none;width:auto;padding:0 11px;color:#c27c00;border-color:#f0d28a;font-size:13px;font-weight:700;white-space:nowrap}.warn-btn.show{display:inline-block}
+.err-list{margin:14px 0 0;padding:0 0 0 18px;max-height:40vh;overflow:auto;font:11px/1.5 ui-monospace,Menlo,monospace;color:var(--text);overflow-wrap:anywhere}.err-list li{margin-bottom:6px}

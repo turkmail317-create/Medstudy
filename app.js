@@ -1,5 +1,5 @@
 'use strict';
-/* MedStudy Hub v3 — offline HTML study library for iPad
+/* MedStudy Hub v4 — offline HTML study library for iPad
    - Files live in IndexedDB on this device
    - Each file's progress (ticked boxes, open sections, scroll position, and anything
      the file saves itself with localStorage) is kept separately per file */
@@ -54,6 +54,7 @@ window.addEventListener('pagehide', flushSaves);
 window.addEventListener('message', e => {
   const m = e.data, frame = $('documentFrame');
   if (!m || m.msh !== 1 || e.source !== frame.contentWindow) return;
+  if (m.type === 'error') { if (activeDoc && activeDoc.id === m.doc) addViewerError(String(m.data).slice(0, 300)); return; }
   const d = docs.find(x => x.id === m.doc); if (!d) return;
   const p = d.progress || (d.progress = {});
   if (m.type === 'ls') p.ls = m.data;
@@ -74,6 +75,20 @@ function bridge(S) {
   var savedScroll = Object.assign({}, P.scroll || {}), scrollNow = Object.assign({}, savedScroll);
   var restoreWindow = true, userActed = false;
   function send(type, data) { try { parent.postMessage({ msh: 1, doc: DOC, type: type, data: data }, '*'); } catch (e) {} }
+
+  /* 0. Report problems (script errors, libraries that failed to load) to the app */
+  addEventListener('error', function (e) {
+    var t = e.target, msg = null;
+    if (t && t !== window && t.tagName) {
+      var u = t.src || t.href || '';
+      if ((t.tagName === 'SCRIPT' || t.tagName === 'LINK') && u && !/fonts\.(googleapis|gstatic)\.com/i.test(u)) msg = 'Could not load ' + u;
+    } else {
+      var ln = e.lineno; if (ln && e.filename === location.href && ln > (S.at || 0)) ln -= (S.shift || 0); /* undo the lines added by the app */
+      msg = (e.message || 'Script error') + (ln ? ' (line ' + ln + ')' : '');
+    }
+    if (msg) send('error', msg);
+  }, true);
+  addEventListener('unhandledrejection', function (e) { var r = e.reason; send('error', 'Unhandled error: ' + (r && r.message ? r.message : String(r))); });
 
   /* 1. Give the file its own private localStorage, saved in the app */
   function makeStore(data, onChange) {
@@ -162,9 +177,12 @@ function bridge(S) {
 }
 
 function withBridge(html, d) {
-  const state = JSON.stringify({ doc: d.id, p: d.progress || {} })
+  const src = bridge.toString(), shift = (src.match(/\n/g) || []).length;
+  let at = 0;
+  for (const re of [/<head(\s[^>]*)?>/i, /<html(\s[^>]*)?>/i, /<!doctype[^>]*>/i]) { const m = html.match(re); if (m) { at = html.slice(0, m.index + m[0].length).split('\n').length; break; } }
+  const state = JSON.stringify({ doc: d.id, p: d.progress || {}, shift, at })
     .replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, c => '\\u' + c.charCodeAt(0).toString(16));
-  const tag = '<script>(' + bridge.toString() + ')(' + state + ');<\/script>';
+  const tag = '<script>(' + src + ')(' + state + ');<\/script>';
   for (const re of [/<head(\s[^>]*)?>/i, /<html(\s[^>]*)?>/i, /<!doctype[^>]*>/i]) {
     const m = html.match(re);
     if (m) { const at = m.index + m[0].length; return html.slice(0, at) + tag + html.slice(at); }
@@ -176,20 +194,21 @@ function withBridge(html, d) {
 async function refresh() { await flushSaves(); docs = await dbGetAll(); for (const id of [...selected]) if (!docs.some(d => d.id === id)) selected.delete(id); render(); }
 
 async function importFiles(fileList) {
-  let added = 0, updated = 0;
+  let added = 0, updated = 0; const touchedIds = [];
   const target = activeFolder || UNSORTED;
   for (const file of fileList) {
     if (!/\.html?$/i.test(file.name)) continue;
     const html = await file.text();
     const existing = docs.find(d => d.name === file.name);
-    if (existing) { existing.html = html; existing.title = titleFrom(html, file.name); await dbPut(existing); updated++; }
-    else { await dbPut({ id: uid(), name: file.name, title: titleFrom(html, file.name), html, category: target, added: Date.now(), lastOpened: 0, bookmarked: false, progress: {}, reads: 0, readLog: [], color: null }); added++; }
+    if (existing) { existing.html = html; existing.title = titleFrom(html, file.name); await dbPut(existing); touchedIds.push(existing.id); updated++; }
+    else { const id = uid(); touchedIds.push(id); await dbPut({ id, name: file.name, title: titleFrom(html, file.name), html, category: target, added: Date.now(), lastOpened: 0, bookmarked: false, progress: {}, reads: 0, readLog: [], color: null }); added++; }
   }
   await refresh();
   const parts = [];
   if (added) parts.push(`Added ${added} file${added === 1 ? '' : 's'}${target !== UNSORTED ? ' to ' + target : ''}`);
   if (updated) parts.push(`updated ${updated} (progress kept)`);
   const msg = parts.join(', '); toast(msg ? msg[0].toUpperCase() + msg.slice(1) : 'No HTML files selected');
+  for (const id of touchedIds) { const d = docs.find(x => x.id === id); if (d) await cacheExternals(d); }
 }
 
 /* Sorting. A–Z keeps numbers in order (Lecture 2 before Lecture 10).
@@ -371,10 +390,79 @@ async function openDoc(id) {
   const d = docs.find(x => x.id === id); if (!d) return;
   activeDoc = d; d.lastOpened = Date.now(); await dbPut(d);
   $('viewerTitle').textContent = d.title; $('viewerBookmark').textContent = d.bookmarked ? '★' : '☆'; updateReadBtn();
+  viewerErrors = []; $('viewerWarn').classList.remove('show');
   if (frameUrl) URL.revokeObjectURL(frameUrl);
   frameUrl = URL.createObjectURL(new Blob([withBridge(d.html, d)], { type: 'text/html;charset=utf-8' }));
   $('documentFrame').src = frameUrl;
   $('viewer').classList.add('show');
+  cacheExternals(d);
+}
+
+/* ---------- problems reported by the open file ---------- */
+let viewerErrors = [];
+function addViewerError(msg) {
+  if (viewerErrors.length >= 20 || viewerErrors.includes(msg)) return;
+  viewerErrors.push(msg);
+  const b = $('viewerWarn'); b.textContent = '⚠ ' + viewerErrors.length; b.classList.add('show');
+}
+function showErrors() {
+  const box = $('errList'); box.innerHTML = '';
+  viewerErrors.forEach(m => { const li = document.createElement('li'); li.textContent = m; box.append(li); });
+  $('errBackdrop').classList.add('show');
+}
+
+/* ---------- offline copies of online libraries ----------
+   Some study files load small libraries (icons, charts, maths) from the internet.
+   When online, the app downloads them once and stores them inside the file,
+   so the file keeps working offline. */
+const EXT_SCRIPT = /<script\b([^>]*?)\ssrc\s*=\s*(["']?)(https?:\/\/[^"'\s>]+)\2([^>]*)>\s*<\/script\s*>/gi;
+const EXT_LINK = /<link\b[^>]*>/gi;
+function externalRefs(html) {
+  const refs = [];
+  html.replace(EXT_SCRIPT, (m, a1, q, url, a2) => {
+    if (!/\btype\s*=\s*["']?(module|text\/babel)/i.test(a1 + ' ' + a2)) refs.push({ m, url, kind: 'js' });
+    return m;
+  });
+  html.replace(EXT_LINK, m => {
+    if (!/\brel\s*=\s*["']?stylesheet/i.test(m)) return m;
+    const h = m.match(/\bhref\s*=\s*(["']?)(https?:\/\/[^"'\s>]+)\1/i);
+    if (h && !/fonts\.googleapis\.com/i.test(h[2])) refs.push({ m, url: h[2], kind: 'css' });
+    return m;
+  });
+  return refs;
+}
+async function fetchText(url) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 12000);
+  try {
+    const r = await fetch(url, { mode: 'cors', credentials: 'omit', signal: ctl.signal });
+    if (!r.ok) return null;
+    const txt = await r.text(); return txt.length > 6e6 ? null : txt;
+  } catch { return null; } finally { clearTimeout(t); }
+}
+function absolutizeCss(css, base) {
+  const abs = u => { try { return new URL(u.trim(), base).href; } catch { return u; } };
+  return css
+    .replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (m, q, u) => /^\s*(data:|https?:|\/\/|#)/i.test(u) ? m : `url(${q}${abs(u)}${q})`)
+    .replace(/@import\s+(['"])([^'"]+)\1/g, (m, q, u) => /^(https?:|\/\/)/i.test(u) ? m : `@import ${q}${abs(u)}${q}`);
+}
+const caching = new Set();
+async function cacheExternals(d) {
+  if (!navigator.onLine || caching.has(d.id)) return 0;
+  const refs = externalRefs(d.html); if (!refs.length) return 0;
+  caching.add(d.id);
+  try {
+    let html = d.html, done = 0;
+    for (const r of refs) {
+      const txt = await fetchText(r.url); if (txt == null) continue;
+      const rep = r.kind === 'js'
+        ? `<script data-offline-copy="${r.url}">${txt.replace(/<\/script/gi, '<\\/script')}</script>`
+        : `<style data-offline-copy="${r.url}">${absolutizeCss(txt, r.url).replace(/<\/style/gi, '<\\/style')}</style>`;
+      const i = html.indexOf(r.m); if (i < 0) continue;
+      html = html.slice(0, i) + rep + html.slice(i + r.m.length); done++;
+    }
+    if (done) { const cur = docs.find(x => x.id === d.id) || d; cur.html = html; await dbPut(cur); }
+    return done;
+  } finally { caching.delete(d.id); }
 }
 function updateReadBtn() {
   const r = activeDoc?.reads || 0, b = $('viewerRead');
@@ -529,6 +617,9 @@ $('backBtn').onclick = $('viewerClose').onclick = closeViewer;
 $('viewerBookmark').onclick = async () => { if (!activeDoc) return; activeDoc.bookmarked = !activeDoc.bookmarked; await dbPut(activeDoc); $('viewerBookmark').textContent = activeDoc.bookmarked ? '★' : '☆'; };
 $('viewerRead').onclick = async () => { if (!activeDoc) return; markRead(activeDoc); await dbPut(activeDoc); updateReadBtn(); toast(`Marked as read — ${activeDoc.reads}× so far`); };
 $('menuBtn').onclick = () => $('sidebar').classList.toggle('open');
+$('viewerWarn').onclick = showErrors;
+$('errClose').onclick = $('errOk').onclick = closeModal('errBackdrop');
+$('errCopy').onclick = async () => { try { await navigator.clipboard.writeText((activeDoc ? activeDoc.name + '\n' : '') + viewerErrors.join('\n')); toast('Copied'); } catch { toast('Could not copy'); } };
 function applyTheme() { document.body.classList.toggle('dark', theme === 'dark'); safeSet('msh-theme', theme); }
 $('themeBtn').onclick = () => { theme = theme === 'dark' ? 'light' : 'dark'; applyTheme(); }; applyTheme();
 

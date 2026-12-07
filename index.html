@@ -93,8 +93,8 @@
   </div>
 </div>
 <div class="viewer" id="viewer">
-  <div class="viewer-bar"><button class="outline-btn" id="backBtn">← Library</button><div class="viewer-title" id="viewerTitle">Study file</div><button class="outline-btn read-btn" id="viewerRead">✓ Mark as read</button><button class="icon-btn" id="viewerBookmark" title="Bookmark">☆</button><button class="icon-btn" id="viewerClose" title="Close">×</button></div>
-  <iframe id="documentFrame" title="Study material" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"></iframe>
+  <div class="viewer-bar"><button class="outline-btn" id="backBtn">← Library</button><div class="viewer-title" id="viewerTitle">Study file</div><button class="icon-btn warn-btn" id="viewerWarn" title="Problems in this file">⚠</button><button class="outline-btn read-btn" id="viewerRead">✓ Mark as read</button><button class="icon-btn" id="viewerBookmark" title="Bookmark">☆</button><button class="icon-btn" id="viewerClose" title="Close">×</button></div>
+  <iframe id="documentFrame" title="Study material" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads" allow="clipboard-write; clipboard-read; fullscreen; autoplay"></iframe>
 </div>
 <div class="modal-backdrop" id="moveBackdrop">
   <div class="modal">
@@ -130,6 +130,15 @@
   <button id="bulkBookmark">☆ Bookmark</button>
   <button id="bulkDelete" class="danger">Delete</button>
   <button id="selDone" class="done">Done</button>
+</div>
+<div class="modal-backdrop" id="errBackdrop">
+  <div class="modal">
+    <button class="modal-close" id="errClose">×</button>
+    <div class="eyebrow">FILE PROBLEMS</div><h2>This file reported problems</h2>
+    <p>"Could not load …" means the file needs the internet for part of it. Open it once while online and the app keeps a copy for offline use. For anything else, tap Copy and send it to Claude.</p>
+    <ul class="err-list" id="errList"></ul>
+    <div class="modal-actions"><button class="outline-btn" id="errCopy">Copy</button><button class="primary-btn" id="errOk">OK</button></div>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 <script src="app.js"></script>

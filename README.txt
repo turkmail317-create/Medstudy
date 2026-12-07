@@ -1,4 +1,4 @@
-MEDSTUDY HUB v3 — offline HTML study library for iPad
+MEDSTUDY HUB v4 — offline HTML study library for iPad
 
 WHAT IT DOES
 - Imports .html/.htm files from the Files app and keeps them on this iPad (works offline).
@@ -15,6 +15,11 @@ WHAT IT DOES
 - Times read: tap "✓ Mark as read" while reading, or use + / − in ⋯ on a card.
 - Colour tags: one colour per file (⋯ on a card, or Select > Colour). Tap EDIT NAMES in the
   sidebar to give colours meanings (e.g. Red = High-yield). Tap a colour in the sidebar to filter.
+- Files behave like they do in Safari: section links, theme buttons and other controls work.
+- Files that load small online libraries (icons, charts, maths) get an offline copy saved
+  automatically the first time they are imported or opened while online.
+- If a file reports a problem, a ⚠ button appears at the top while it is open. Tap it to see
+  what went wrong, and tap Copy to send the details to Claude.
 - Search, bookmarks, recently opened, dark mode, backup and restore.
 
 SET UP (all on the iPad, about 10 minutes, once)
