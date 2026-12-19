@@ -1,4 +1,4 @@
-MEDSTUDY HUB v4 — offline HTML study library for iPad
+MEDSTUDY HUB v5 — offline HTML study library for iPad
 
 WHAT IT DOES
 - Imports .html/.htm files from the Files app and keeps them on this iPad (works offline).

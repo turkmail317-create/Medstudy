@@ -1,5 +1,5 @@
 'use strict';
-/* MedStudy Hub v4 — offline HTML study library for iPad
+/* MedStudy Hub v5 — offline HTML study library for iPad
    - Files live in IndexedDB on this device
    - Each file's progress (ticked boxes, open sections, scroll position, and anything
      the file saves itself with localStorage) is kept separately per file */
